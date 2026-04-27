@@ -157,6 +157,9 @@ def build_mjcf(class_name: str,
         <flag warmstart="enable"/>
       </option>
       <statistic center="0 0 0.1" extent="0.5"/>
+      <visual>
+        <global offwidth="1024" offheight="800"/>
+      </visual>
 
       <asset>
         <texture type="2d" name="table_tex" builtin="checker" rgb1="0.9 0.9 0.9"
