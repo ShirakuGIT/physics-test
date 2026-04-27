@@ -13,9 +13,8 @@ class SafePushController:
     def __init__(self,
                  target_distance: float = 0.5,
                  topple_threshold: float = 0.7,
-                 push_height_ratio: float = 0.7,
+                 push_height: float = 0.07,
                  box_width: float = 0.10,
-                 box_height: float = 0.15,
                  safety_margin: float = 1.2):
         """
         Parameters
@@ -23,23 +22,19 @@ class SafePushController:
         target_distance : float
             Desired translation along the push axis (m).
         topple_threshold : float
-            Maximum allowed topple-risk ratio (0-1). 1.0 means exactly at
-            the static topple limit.
-        push_height_ratio : float
-            Height at which the box is pushed, as a fraction of box_height.
+            Maximum allowed topple-risk ratio (0-1).
+        push_height : float
+            Height at which the box is pushed above table surface (m).
         box_width : float
             Width of the box along the axis perpendicular to push (m).
-        box_height : float
-            Total height of the box (m).
         safety_margin : float
             Extra margin multiplier on top of the minimum force needed to
             overcome friction.
         """
         self.target_distance = target_distance
         self.topple_threshold = topple_threshold
-        self.push_height = push_height_ratio * box_height
+        self.push_height = push_height
         self.box_width = box_width
-        self.box_height = box_height
         self.safety_margin = safety_margin
         self.g = 9.81
 
