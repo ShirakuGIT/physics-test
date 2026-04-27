@@ -17,7 +17,7 @@ class PushEKF:
                  prior_mean: np.ndarray,
                  prior_cov: np.ndarray,
                  process_noise: float = 1e-4,
-                 measurement_noise: float = 0.05):
+                 measurement_noise: float = 0.5):
         """
         Parameters
         ----------

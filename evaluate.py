@@ -7,7 +7,7 @@ from simulation import PushSim
 from controller import SafePushController
 from ekf import PushEKF
 from vlm_prior import get_vlm_prior, get_fixed_guess_prior, get_uninformed_prior
-from assets_loader import discover_asset_classes, parse_urdf
+from assets_loader import discover_asset_classes, parse_urdf, get_mesh_volume
 
 
 @dataclass
@@ -25,24 +25,35 @@ class TrialResult:
 ConditionFactory = Callable[[str, float, float, dict], Tuple[SafePushController, Optional[PushEKF], Optional[Tuple[np.ndarray, np.ndarray]]]]
 
 
+PUSHABLE_OBJECTS = [
+    "004_sugar_box",
+    "008_pudding_box",
+    "061_foam_brick",
+    "070-a_colored_wood_blocks",
+    "019_pitcher_base",
+    "025_mug",
+]
+
+
 def _sample_true_params(rng: np.random.Generator) -> Tuple[str, float, float]:
     """
     Sample object class, true mass, and true friction.
     Uses real asset classes and perturbs the URDF mass/friction by +/- 30%
     so parameters remain physically compatible with the object geometry.
     """
-    classes = discover_asset_classes()
-    # Filter to a reasonable subset if there are many
-    if len(classes) > 15:
-        classes = rng.choice(classes, size=15, replace=False).tolist()
+    classes = [c for c in discover_asset_classes() if c in PUSHABLE_OBJECTS]
+    if not classes:
+        classes = PUSHABLE_OBJECTS
     obj_class = rng.choice(classes)
     props = parse_urdf(obj_class)
     base_mass = props["mass"]
     base_mu = props["lateral_friction"]
-    # Perturb around the URDF baseline
-    true_mass = base_mass * rng.uniform(0.5, 1.5)
-    true_mu = base_mu * rng.uniform(0.3, 1.0)
-    true_mu = np.clip(true_mu, 0.05, 2.0)
+    # Use realistic density to compute mass from mesh volume
+    # Randomize density (kg/m^3) and friction independently
+    volume = get_mesh_volume(props["mesh_file"], props["scale"])
+    density = rng.uniform(300.0, 1200.0)  # realistic object densities
+    true_mass = density * volume
+    true_mu = rng.uniform(0.15, 0.55)
     return obj_class, true_mass, true_mu
 
 

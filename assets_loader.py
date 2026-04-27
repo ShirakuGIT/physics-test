@@ -1,6 +1,5 @@
 """Load real assets from the assets/ folder and build MuJoCo models."""
 import os
-import re
 import xml.etree.ElementTree as ET
 from typing import Tuple, Optional
 import numpy as np
@@ -8,14 +7,6 @@ import trimesh
 import mujoco
 
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-
-
-def load_asset_info(class_name: str) -> dict:
-    """Load asset info from URDF and mesh."""
-    props = parse_urdf(class_name)
-    mesh_file = props("mesh_file")
-    scale = props("scale")
-
 
 
 def discover_asset_classes() -> list:
@@ -41,27 +32,13 @@ def parse_urdf(class_name: str):
     if link is None:
         raise ValueError(f"No <link> found in {urdf_path}")
 
-    # Inertial
+    # Inertial (fallback only)
     inertial = link.find("inertial")
     mass = 1.0
-    inertia = np.eye(3) * 0.1
     if inertial is not None:
         mass_elem = inertial.find("mass")
         if mass_elem is not None:
             mass = float(mass_elem.get("value", "1.0"))
-        inertia_elem = inertial.find("inertia")
-        if inertia_elem is not None:
-            inertia = np.array([
-                [float(inertia_elem.get("ixx", "0.1")),
-                 float(inertia_elem.get("ixy", "0")),
-                 float(inertia_elem.get("ixz", "0"))],
-                [float(inertia_elem.get("ixy", "0")),
-                 float(inertia_elem.get("iyy", "0.1")),
-                 float(inertia_elem.get("iyz", "0"))],
-                [float(inertia_elem.get("ixz", "0")),
-                 float(inertia_elem.get("iyz", "0")),
-                 float(inertia_elem.get("izz", "0.1"))],
-            ])
 
     # Contact / friction
     contact = link.find("contact")
@@ -91,10 +68,8 @@ def parse_urdf(class_name: str):
     # Fix path: URDFs reference assets/objects/... but we have assets/...
     if mesh_file:
         mesh_file = mesh_file.replace("assets/objects/", "assets/")
-        # Make absolute
         if not os.path.isabs(mesh_file):
             mesh_file = os.path.join(os.path.dirname(ASSETS_DIR), mesh_file)
-        # If still doesn't exist, try relative to ASSETS_DIR
         if not os.path.exists(mesh_file):
             alt = os.path.join(ASSETS_DIR, os.path.basename(os.path.dirname(mesh_file)), "meshes", os.path.basename(mesh_file))
             if os.path.exists(alt):
@@ -103,7 +78,6 @@ def parse_urdf(class_name: str):
     return {
         "class_name": class_name,
         "mass": mass,
-        "inertia": inertia,
         "lateral_friction": lateral_friction,
         "mesh_file": mesh_file,
         "scale": scale,
@@ -120,33 +94,27 @@ def get_mesh_bbox(mesh_file: str, scale: str = "1 1 1") -> np.ndarray:
     return extents
 
 
+def get_mesh_volume(mesh_file: str, scale: str = "1 1 1") -> float:
+    """Return convex hull volume of the mesh."""
+    if mesh_file is None or not os.path.exists(mesh_file):
+        return 1e-3
+    mesh = trimesh.load(mesh_file, force="mesh")
+    s = np.fromstring(scale, sep=" ")
+    hull = mesh.convex_hull
+    volume = hull.volume * np.prod(s)
+    return max(volume, 1e-6)
+
+
 def build_mjcf(class_name: str,
                true_mass: Optional[float] = None,
                true_mu: Optional[float] = None,
-               push_height_ratio: float = 0.7) -> Tuple[mujoco.MjModel, dict]:
+               push_height_ratio: float = 0.5) -> Tuple[mujoco.MjModel, dict]:
     """
-    Build a MuJoCo model using the real asset mesh.
-
-    Parameters
-    ----------
-    class_name : str
-        Asset class name (e.g. "061_foam_brick").
-    true_mass : float, optional
-        If provided, override the URDF mass and scale inertia accordingly.
-    true_mu : float, optional
-        If provided, override the URDF lateral friction.
-    push_height_ratio : float
-        Fraction of mesh height at which to push.
-
-    Returns
-    -------
-    model : mujoco.MjModel
-    info : dict
-        Contains geometry and physics metadata for the controller/EKF.
+    Build a MuJoCo model using the real asset mesh for visualization
+    and a simple box for collision / dynamics.
     """
     props = parse_urdf(class_name)
     base_mass = props["mass"]
-    base_inertia = props["inertia"]
     base_mu = props["lateral_friction"]
     mesh_file = props["mesh_file"]
     scale = props["scale"]
@@ -154,34 +122,38 @@ def build_mjcf(class_name: str,
     mass = base_mass if true_mass is None else true_mass
     mu = base_mu if true_mu is None else true_mu
 
-    # Scale inertia linearly with mass change
-    if true_mass is not None and base_mass > 0:
-        inertia = base_inertia * (mass / base_mass)
-    else:
-        inertia = base_inertia
-
-    # Ensure positive definite inertia
-    inertia = np.clip(inertia, 1e-6, None)
-
-    # Get mesh bbox for controller geometry
+    # Compute mesh bbox for controller geometry and visual placement
     extents = get_mesh_bbox(mesh_file, scale)
-    width = extents[0]  # x-dimension (push along x, pivot about y)
+    width = extents[0]
     depth = extents[1]
     height = extents[2]
+
+    # Box collision half-sizes
+    hx = width / 2.0
+    hy = depth / 2.0
+    hz = height / 2.0
+
+    # Inertia tensor for a solid box
+    ixx = (1.0 / 12.0) * mass * (height ** 2 + depth ** 2)
+    iyy = (1.0 / 12.0) * mass * (width ** 2 + height ** 2)
+    izz = (1.0 / 12.0) * mass * (width ** 2 + depth ** 2)
 
     mesh_dir = os.path.dirname(mesh_file) if mesh_file else ""
     mesh_basename = os.path.basename(mesh_file) if mesh_file else ""
 
-    # Build MJCF
-    # We place the object on a table, with its bottom at z=0.
-    # The URDF mesh origin is typically at its own coordinate frame.
-    # We'll center the mesh and place the body so the bottom touches the table.
-    mesh_z_offset = -extents[2] / 2.0  # shift so bbox bottom is at body origin
+    # Shift mesh so its bottom sits at z=0 in the geom frame.
+    if mesh_file and os.path.exists(mesh_file):
+        mesh = trimesh.load(mesh_file, force="mesh")
+        s = np.fromstring(scale, sep=" ")
+        mesh_z_min = mesh.bounds[0][2] * s[2]
+    else:
+        mesh_z_min = -height / 2.0
+    mesh_z_offset = -mesh_z_min
 
     xml = f"""
     <mujoco model="push_{class_name}">
       <compiler angle="radian" meshdir="{mesh_dir}" autolimits="true"/>
-      <option timestep="0.002" integrator="Euler" gravity="0 0 -9.81">
+      <option timestep="0.002" integrator="RK4" gravity="0 0 -9.81">
         <flag warmstart="enable"/>
       </option>
       <statistic center="0 0 0.1" extent="0.5"/>
@@ -200,20 +172,23 @@ def build_mjcf(class_name: str,
         <!-- Table -->
         <body name="table" pos="0 0 -0.02">
           <geom name="table_geom" type="box" size="1.0 1.0 0.02"
-                material="table_mat" friction="1.0 0.005 0.0001"
+                material="table_mat" friction="0.001 0.005 0.0001"
                 contype="1" conaffinity="1"/>
         </body>
 
         <!-- Object -->
-        <body name="box" pos="0 0 {height/2.0 + 0.001}">
+        <body name="box" pos="0 0 {hz + 0.001}">
           <freejoint name="box_joint"/>
           <inertial pos="0 0 0" mass="{mass}"
-                    diaginertia="{inertia[0,0]} {inertia[1,1]} {inertia[2,2]}"/>
-          <geom name="box_visual" type="mesh" mesh="object_mesh"
-                pos="0 0 {mesh_z_offset}" rgba="1 1 1 1"/>
-          <geom name="box_collision" type="mesh" mesh="object_mesh"
-                pos="0 0 {mesh_z_offset}" friction="{mu} 0.005 0.0001"
-                contype="1" conaffinity="1" solref="0.01 1"/>
+                    diaginertia="{ixx} {iyy} {izz}"/>
+          <!-- Visual mesh (no collision) -->
+          <geom name="object_visual" type="mesh" mesh="object_mesh"
+                pos="0 0 {mesh_z_offset}" rgba="1 1 1 1"
+                contype="0" conaffinity="0"/>
+          <!-- Collision box -->
+          <geom name="object_collision" type="box" size="{hx} {hy} {hz}"
+                friction="{mu} 0.005 0.0001"
+                contype="1" conaffinity="1"/>
         </body>
       </worldbody>
     </mujoco>
