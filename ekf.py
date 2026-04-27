@@ -44,13 +44,15 @@ class PushEKF:
         """
         Update step with a new (force, acceleration) pair.
 
-        Parameters
-        ----------
-        force : float
-            Applied push force (N).
-        acc : float
-            Measured acceleration along push axis (m/s^2).
+        The sliding model a = F/m - mu*g is only valid when the object is
+        actually moving. If acceleration is near zero while force is applied,
+        the object is likely stuck (static friction regime) and we skip the
+        update to avoid biasing the estimates.
         """
+        # Skip update in static-friction regime
+        if abs(acc) < 0.15 and abs(force) > 0.0:
+            return
+
         m, mu = self.x
         if m <= 0.01:
             m = 0.01  # guard against division by zero
@@ -84,3 +86,5 @@ class PushEKF:
     def get_belief(self) -> Tuple[np.ndarray, np.ndarray]:
         """Return current mean and covariance."""
         return self.x.copy(), self.P.copy()
+    
+    

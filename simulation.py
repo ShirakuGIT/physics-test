@@ -16,7 +16,7 @@ class PushSim:
                  class_name: str,
                  true_mass: float,
                  true_mu: float,
-                 push_height_ratio: float = 0.7,
+                 push_height_ratio: float = 0.5,
                  seed: Optional[int] = None):
         self.class_name = class_name
         self.true_mass = true_mass

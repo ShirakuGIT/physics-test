@@ -7,6 +7,7 @@ from simulation import PushSim
 from controller import SafePushController
 from ekf import PushEKF
 from vlm_prior import get_vlm_prior, get_fixed_guess_prior, get_uninformed_prior
+from assets_loader import discover_asset_classes, parse_urdf
 
 
 @dataclass
@@ -21,23 +22,27 @@ class TrialResult:
     num_steps: int
 
 
-ConditionFactory = Callable[[str, float, float], Tuple[SafePushController, Optional[PushEKF], Optional[Tuple[np.ndarray, np.ndarray]]]]
+ConditionFactory = Callable[[str, float, float, dict], Tuple[SafePushController, Optional[PushEKF], Optional[Tuple[np.ndarray, np.ndarray]]]]
 
 
 def _sample_true_params(rng: np.random.Generator) -> Tuple[str, float, float]:
     """
     Sample object class, true mass, and true friction.
+    Uses real asset classes and perturbs the URDF mass/friction by +/- 30%
+    so parameters remain physically compatible with the object geometry.
     """
-    classes = [
-        "061_foam_brick", "004_sugar_box", "006_mustard_bottle",
-        "007_tuna_fish_can", "061_foam_brick", "004_sugar_box",
-        "019_pitcher_base", "022_windex_bottle", "025_mug",
-        "061_foam_brick", "004_sugar_box", "007_tuna_fish_can"
-    ]
+    classes = discover_asset_classes()
+    # Filter to a reasonable subset if there are many
+    if len(classes) > 15:
+        classes = rng.choice(classes, size=15, replace=False).tolist()
     obj_class = rng.choice(classes)
-    # True parameters are sampled independently (the VLM prior may be biased)
-    true_mass = rng.uniform(0.05, 1.5)
-    true_mu = rng.uniform(0.1, 0.8)
+    props = parse_urdf(obj_class)
+    base_mass = props["mass"]
+    base_mu = props["lateral_friction"]
+    # Perturb around the URDF baseline
+    true_mass = base_mass * rng.uniform(0.5, 1.5)
+    true_mu = base_mu * rng.uniform(0.3, 1.0)
+    true_mu = np.clip(true_mu, 0.05, 2.0)
     return obj_class, true_mass, true_mu
 
 
@@ -45,7 +50,7 @@ def run_trial(obj_class: str,
               true_mass: float,
               true_mu: float,
               make_controller_ekf: ConditionFactory,
-              max_steps: int = 400,
+              max_steps: int = 1000,
               step_force_duration: int = 5,
               rng: Optional[np.random.Generator] = None) -> TrialResult:
     """
@@ -54,7 +59,7 @@ def run_trial(obj_class: str,
     Parameters
     ----------
     obj_class : str
-        Object class name (for VLM prior).
+        Object class name (for VLM prior and mesh loading).
     true_mass, true_mu : float
         Ground-truth physical parameters.
     make_controller_ekf : callable
@@ -66,8 +71,11 @@ def run_trial(obj_class: str,
     rng : np.random.Generator
         Random number generator.
     """
-    ctrl, ekf, prior = make_controller_ekf(obj_class, true_mass, true_mu)
-    sim = PushSim(true_mass, true_mu, seed=None if rng is None else int(rng.integers(0, 1 << 31)))
+    # Build sim to get geometry info
+    sim = PushSim(obj_class, true_mass, true_mu, seed=None if rng is None else int(rng.integers(0, 1 << 31)))
+    info = sim.info
+
+    ctrl, ekf, prior = make_controller_ekf(obj_class, true_mass, true_mu, info)
 
     total_force = 0.0
     start_pos = sim.get_state()["pos"].copy()
@@ -146,23 +154,32 @@ def run_trial(obj_class: str,
     )
 
 
-def make_condition_no_prior(obj_class: str, true_mass: float, true_mu: float):
+def make_condition_no_prior(obj_class: str, true_mass: float, true_mu: float, info: dict):
     """No prior, no EKF: fixed guess controller."""
-    ctrl = SafePushController()
+    ctrl = SafePushController(
+        push_height=info["push_height"],
+        box_width=info["width"],
+    )
     return ctrl, None, None
 
 
-def make_condition_fixed_guess(obj_class: str, true_mass: float, true_mu: float):
+def make_condition_fixed_guess(obj_class: str, true_mass: float, true_mu: float, info: dict):
     """Fixed uninformed prior + EKF."""
-    ctrl = SafePushController()
+    ctrl = SafePushController(
+        push_height=info["push_height"],
+        box_width=info["width"],
+    )
     prior_mean, prior_cov = get_fixed_guess_prior()
     ekf = PushEKF(prior_mean, prior_cov)
     return ctrl, ekf, (prior_mean, prior_cov)
 
 
-def make_condition_vlm_ekf(obj_class: str, true_mass: float, true_mu: float):
+def make_condition_vlm_ekf(obj_class: str, true_mass: float, true_mu: float, info: dict):
     """VLM prior + EKF."""
-    ctrl = SafePushController()
+    ctrl = SafePushController(
+        push_height=info["push_height"],
+        box_width=info["width"],
+    )
     prior_mean, prior_cov = get_vlm_prior(obj_class, use_ollama=True)
     ekf = PushEKF(prior_mean, prior_cov)
     return ctrl, ekf, (prior_mean, prior_cov)
@@ -214,5 +231,3 @@ def summarize(results: Dict[str, List[TrialResult]]) -> None:
         print(f"  Avg distance      : {avg_dist:.3f} m")
         print(f"  Avg mass error    : {avg_err_mass:.3f} kg")
         print(f"  Avg friction error: {avg_err_mu:.3f}")
-
-

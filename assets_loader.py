@@ -10,6 +10,14 @@ import mujoco
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 
 
+def load_asset_info(class_name: str) -> dict:
+    """Load asset info from URDF and mesh."""
+    props = parse_urdf(class_name)
+    mesh_file = props("mesh_file")
+    scale = props("scale")
+
+
+
 def discover_asset_classes() -> list:
     """Return list of asset class names (subdirectory names in assets/)."""
     classes = []
@@ -192,7 +200,7 @@ def build_mjcf(class_name: str,
         <!-- Table -->
         <body name="table" pos="0 0 -0.02">
           <geom name="table_geom" type="box" size="1.0 1.0 0.02"
-                material="table_mat" friction="100 0.005 0.0001"
+                material="table_mat" friction="1.0 0.005 0.0001"
                 contype="1" conaffinity="1"/>
         </body>
 

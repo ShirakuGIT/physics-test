@@ -12,10 +12,10 @@ class SafePushController:
 
     def __init__(self,
                  target_distance: float = 0.5,
-                 topple_threshold: float = 0.7,
+                 topple_threshold: float = 0.9,
                  push_height: float = 0.07,
                  box_width: float = 0.10,
-                 safety_margin: float = 1.2):
+                 safety_margin: float = 1.3):
         """
         Parameters
         ----------
@@ -51,6 +51,8 @@ class SafePushController:
         desired = self.safety_margin * min_force
         # Also add a small term proportional to mass to guarantee motion
         desired += 0.5 * mass
+        # Hard floor: need at least enough force to overcome stiction/noise
+        desired = max(desired, 2.0)
         return float(np.clip(desired, 0.0, 20.0))
 
     def topple_risk(self, mass: float, force: float) -> float:
